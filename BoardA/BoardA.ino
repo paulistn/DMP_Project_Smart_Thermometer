@@ -14,16 +14,30 @@ Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
 #define UP_BUTTON 32
 #define DOWN_BUTTON 33
 
+//led pins
+#define LED_PIN1 23
+#define LED_PIN2 19
+#define LED_PIN3 18
+#define LED_PIN4 17
+#define LED_PIN5 16
+#define LED_PIN6 4
+
 //FLAGS
 volatile bool readTempFlag = true; //flag that becomes true in the ISR of the timer interrupt
 volatile bool updateTargetUp = false;
 volatile bool updateTargetDown = false;
 volatile bool updateScreenFlag = true; //flag that becomes true when redrawing is needed: whenever a new temperature is read(every 10 s) and after a button press
+bool overTempFlag = false;
 
 //last press variables for button debouncing
 volatile unsigned long lastPressUp = 0;
 volatile unsigned long lastPressDown = 0;
 const unsigned long interval = 50;
+
+//variables for led blinking
+unsigned long lastLEDToggle = 0;
+bool LEDStateOn = false;
+const unsigned long LEDinterval = 500;
 
 //environmental sensor with temperature
 BMx280 envSensor(0x77);
@@ -33,10 +47,11 @@ hw_timer_t* timer;
 
 //temperature
 float targetTemp = 25.0f; //set by user
-float temp; //read
+float temp = 0.0f; //read
 const float step = 0.5f;
 const float minimum = 15.0f;
 const float maximum = 35.0f;
+const float margin = 0.5f;
 
 //timer ISR function
 void IRAM_ATTR readTempISR(){
@@ -71,6 +86,14 @@ void setup() {
   }
 #endif
 
+  //setup the led pins
+  pinMode(LED_PIN1, OUTPUT);
+  pinMode(LED_PIN2, OUTPUT);
+  pinMode(LED_PIN3, OUTPUT);
+  pinMode(LED_PIN4, OUTPUT);
+  pinMode(LED_PIN5, OUTPUT);
+  pinMode(LED_PIN6, OUTPUT);
+
   //set buttons
   pinMode(UP_BUTTON, INPUT_PULLUP);
   pinMode(DOWN_BUTTON, INPUT_PULLUP);
@@ -100,11 +123,44 @@ void setup() {
 
 }
 
+void writeToLED(uint8_t value){
+  digitalWrite(LED_PIN1, value);
+  digitalWrite(LED_PIN2, value);
+  digitalWrite(LED_PIN3, value);
+  digitalWrite(LED_PIN4, value);
+  digitalWrite(LED_PIN5, value);
+  digitalWrite(LED_PIN6, value);
+}
+
+void blinkLED(){
+  if(millis() - lastLEDToggle >= LEDinterval){
+    lastLEDToggle = millis();
+    LEDStateOn = !LEDStateOn;
+    writeToLED(LEDStateOn);
+  }
+}
+
+void checkTemp(){
+  //state off -> on
+  if(!overTempFlag && (temp > targetTemp)){
+   overTempFlag = true;
+    //alarm logic will go here
+  }
+  //state on -> off
+  if(overTempFlag && (temp < (targetTemp - margin))){
+    overTempFlag = false;
+    LEDStateOn = false;
+    writeToLED(LOW);
+    //stop the timer, fan and buzzer here
+  }
+}
+
 void loop() {
   if(updateTargetUp){
     updateTargetUp = false;
     targetTemp += step;
     targetTemp = constrain(targetTemp, minimum, maximum);
+    checkTemp();
     updateScreenFlag = true;
   }
 
@@ -112,15 +168,21 @@ void loop() {
     updateTargetDown = false;
     targetTemp -= step;
     targetTemp = constrain(targetTemp, minimum, maximum);
+    checkTemp();
     updateScreenFlag = true;
   }
 
   if(readTempFlag){
     readTempFlag = false;
     temp = envSensor.getTemperature();
+    checkTemp();
     updateScreenFlag = true;
   }
-  
+
+  if(overTempFlag){
+    blinkLED();
+  }
+
   if(updateScreenFlag){
     updateScreenFlag = false;
     display.clearDisplay();
