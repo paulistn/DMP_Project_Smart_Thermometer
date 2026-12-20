@@ -1,0 +1,137 @@
+//include the environmental sensor's header file; it includes <Wire.h> and "i2c_utils.h"
+#include "bmx_280.h"
+//include OLED header files
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+#define SCREEN_WIDTH 128 //oled display width in pixels
+#define SCREEN_HEIGHT 32 //oled display height in pixels
+#define OLED_RESET -1 //reset pin
+#define SCREEN_ADDRESS 0x3C //I2C address for OLED
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
+
+//buttons
+#define UP_BUTTON 32
+#define DOWN_BUTTON 33
+
+//FLAGS
+volatile bool readTempFlag = true; //flag that becomes true in the ISR of the timer interrupt
+volatile bool updateTargetUp = false;
+volatile bool updateTargetDown = false;
+volatile bool updateScreenFlag = true; //flag that becomes true when redrawing is needed: whenever a new temperature is read(every 10 s) and after a button press
+
+//last press variables for button debouncing
+volatile unsigned long lastPressUp = 0;
+volatile unsigned long lastPressDown = 0;
+const unsigned long interval = 50;
+
+//environmental sensor with temperature
+BMx280 envSensor(0x77);
+
+//timer
+hw_timer_t* timer;
+
+//temperature
+float targetTemp = 25.0f; //set by user
+float temp; //read
+const float step = 0.5f;
+const float minimum = 15.0f;
+const float maximum = 35.0f;
+
+//timer ISR function
+void IRAM_ATTR readTempISR(){
+  readTempFlag = true;
+}
+
+//up button ISR function
+void IRAM_ATTR targetUpISR(){
+  if(millis() - lastPressUp >= interval){
+    lastPressUp = millis();
+    updateTargetUp = true;
+  }
+}
+
+//down button ISR function
+void IRAM_ATTR targetDownISR(){
+  if(millis() - lastPressDown >= interval){
+    lastPressDown = millis();
+    updateTargetDown = true;
+  }
+}
+
+void setup() {
+  //initialize the UART interface
+  Serial.begin(9600);
+
+#if 1
+  delay(1000);
+#else
+  while(!Serial){
+    ;
+  }
+#endif
+
+  //set buttons
+  pinMode(UP_BUTTON, INPUT_PULLUP);
+  pinMode(DOWN_BUTTON, INPUT_PULLUP);
+
+  attachInterrupt(digitalPinToInterrupt(UP_BUTTON), targetUpISR ,FALLING);
+  attachInterrupt(digitalPinToInterrupt(DOWN_BUTTON), targetDownISR ,FALLING);
+
+  //initialize the I2C interface
+  Wire.begin();
+  delay(250);
+
+  //display setup
+  if(!display.begin(SSD1306_SWITCHCAPVCC, SCREEN_ADDRESS)){
+    Serial.println(F("SSD1306 allocation failed"));
+    for(;;)
+      ; //loop forever
+  }
+
+  //initialize the env sensor
+  envSensor.init();
+  delay(200);
+
+  //initialize the timer
+  timer = timerBegin(1000000); //1 MHz ticks
+  timerAttachInterrupt(timer, readTempISR); 
+  timerAlarm(timer, 10000000, true, 0); //sets the alarm at 10,000,000 ticks(10s at 1MHz); true makes it repreat; 0 means reload forever
+
+}
+
+void loop() {
+  if(updateTargetUp){
+    updateTargetUp = false;
+    targetTemp += step;
+    targetTemp = constrain(targetTemp, minimum, maximum);
+    updateScreenFlag = true;
+  }
+
+  if(updateTargetDown){
+    updateTargetDown = false;
+    targetTemp -= step;
+    targetTemp = constrain(targetTemp, minimum, maximum);
+    updateScreenFlag = true;
+  }
+
+  if(readTempFlag){
+    readTempFlag = false;
+    temp = envSensor.getTemperature();
+    updateScreenFlag = true;
+  }
+  
+  if(updateScreenFlag){
+    updateScreenFlag = false;
+    display.clearDisplay();
+    display.setTextSize(1);
+    display.setTextColor(SSD1306_WHITE);
+    display.setCursor(0, 0);
+    display.print("Target: ");
+    display.print(targetTemp, 1);
+    display.setCursor(0, 8);
+    display.print("Current: ");
+    display.print(temp, 1);
+    display.display();
+  }
+}
