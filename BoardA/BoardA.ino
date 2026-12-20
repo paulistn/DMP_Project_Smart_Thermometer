@@ -11,6 +11,7 @@
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
 
 //buttons
+#define FAN_BUTTON 27
 #define UP_BUTTON 32
 #define DOWN_BUTTON 33
 
@@ -22,14 +23,23 @@ Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
 #define LED_PIN5 16
 #define LED_PIN6 4
 
+#define MOTOR_PIN 25
+#define BUZZER_PIN 26
+
 //FLAGS
 volatile bool readTempFlag = true; //flag that becomes true in the ISR of the timer interrupt
 volatile bool updateTargetUp = false;
 volatile bool updateTargetDown = false;
 volatile bool updateScreenFlag = true; //flag that becomes true when redrawing is needed: whenever a new temperature is read(every 10 s) and after a button press
+volatile bool fanButtonPressed = false;
+volatile bool fanTimerExpired = false;
 bool overTempFlag = false;
+bool fanTimerActive = false;
+bool fanOn = false;
+bool alarmOn = false;
 
 //last press variables for button debouncing
+volatile unsigned long lastPressFan = 0;
 volatile unsigned long lastPressUp = 0;
 volatile unsigned long lastPressDown = 0;
 const unsigned long interval = 50;
@@ -42,8 +52,9 @@ const unsigned long LEDinterval = 500;
 //environmental sensor with temperature
 BMx280 envSensor(0x77);
 
-//timer
+//timers
 hw_timer_t* timer;
+hw_timer_t* fanTimer;
 
 //temperature
 float targetTemp = 25.0f; //set by user
@@ -56,6 +67,19 @@ const float margin = 0.5f;
 //timer ISR function
 void IRAM_ATTR readTempISR(){
   readTempFlag = true;
+}
+
+//fan timer ISR function
+void IRAM_ATTR fanTimerISR(){
+  fanTimerExpired = true;
+}
+
+//fan button ISR function
+void IRAM_ATTR fanOnISR(){
+  if(millis() - lastPressFan >= interval){
+    lastPressFan = millis();
+    fanButtonPressed = true;
+  }
 }
 
 //up button ISR function
@@ -95,11 +119,20 @@ void setup() {
   pinMode(LED_PIN6, OUTPUT);
 
   //set buttons
+  pinMode(FAN_BUTTON, INPUT_PULLUP);
   pinMode(UP_BUTTON, INPUT_PULLUP);
   pinMode(DOWN_BUTTON, INPUT_PULLUP);
 
+  attachInterrupt(digitalPinToInterrupt(FAN_BUTTON), fanOnISR, FALLING);
   attachInterrupt(digitalPinToInterrupt(UP_BUTTON), targetUpISR ,FALLING);
   attachInterrupt(digitalPinToInterrupt(DOWN_BUTTON), targetDownISR ,FALLING);
+
+  //setup the motor
+  pinMode(MOTOR_PIN, OUTPUT);
+  digitalWrite(MOTOR_PIN, LOW);
+
+  //setup the buzzer
+  pinMode(BUZZER_PIN, OUTPUT);
 
   //initialize the I2C interface
   Wire.begin();
@@ -121,6 +154,9 @@ void setup() {
   timerAttachInterrupt(timer, readTempISR); 
   timerAlarm(timer, 10000000, true, 0); //sets the alarm at 10,000,000 ticks(10s at 1MHz); true makes it repreat; 0 means reload forever
 
+  //initialize the fan timer
+  fanTimer = timerBegin(1000000);
+  timerAttachInterrupt(fanTimer, fanTimerISR);
 }
 
 void writeToLED(uint8_t value){
@@ -140,18 +176,44 @@ void blinkLED(){
   }
 }
 
+void startFan(){
+  digitalWrite(MOTOR_PIN, HIGH);
+  fanOn = true;
+}
+
+void stopFan(){
+  digitalWrite(MOTOR_PIN, LOW);
+  fanOn = false;
+}
+
+void startAlarm(){
+  tone(BUZZER_PIN, 2000);
+  alarmOn = true;
+}
+
+void stopAlarm(){
+  noTone(BUZZER_PIN);
+  alarmOn = false;
+}
+
 void checkTemp(){
   //state off -> on
   if(!overTempFlag && (temp > targetTemp)){
    overTempFlag = true;
-    //alarm logic will go here
+    //start fan timer
+    fanTimerActive = true;
+    timerRestart(fanTimer);
+    timerAlarm(fanTimer, 10000000, false, 0);
   }
   //state on -> off
   if(overTempFlag && (temp < (targetTemp - margin))){
     overTempFlag = false;
     LEDStateOn = false;
     writeToLED(LOW);
-    //stop the timer, fan and buzzer here
+    timerStop(fanTimer);
+    fanTimerActive = false;
+    stopFan();
+    stopAlarm();
   }
 }
 
@@ -181,6 +243,27 @@ void loop() {
 
   if(overTempFlag){
     blinkLED();
+  }
+
+  if(fanButtonPressed){
+    fanButtonPressed = false;
+    if(fanTimerActive){
+      timerStop(fanTimer);
+      fanTimerActive = false;
+      startFan();
+    }
+    else if(alarmOn){
+      stopAlarm();
+      startFan();
+    }
+  }
+
+  if(fanTimerExpired){
+    fanTimerExpired = false;
+    if(fanTimerActive){
+      fanTimerActive = false;
+      startAlarm();
+    }
   }
 
   if(updateScreenFlag){
