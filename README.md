@@ -33,6 +33,6 @@ A two-board smart thermostat built on ESP32. Board A measures the temperature an
 | Up button | 32 |
 | Down button | 33 |
 | I²C SDA / SCL (BME280, OLED) | 21 / 22 |
-| LED | TBD |
+| LED | 4 / 16 / 17 / 18 / 19 / 23 |
 | Fan driver | TBD |
 | Buzzer | TBD |
