@@ -3,6 +3,20 @@
 //include OLED header files
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
+//include WiFi Server header files
+#include <WiFi.h>
+#include <WiFiAP.h>
+#include <WiFiClient.h>
+
+const char* SSID = "Thermostat";
+const char* PASS = "unlockit";
+const int port = 80;
+
+//initialize the server on the ESP32 board
+WiFiServer server(port);
+
+//WiFi client global
+WiFiClient client;
 
 #define SCREEN_WIDTH 128 //oled display width in pixels
 #define SCREEN_HEIGHT 32 //oled display height in pixels
@@ -23,8 +37,8 @@ Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
 #define LED_PIN5 16
 #define LED_PIN6 4
 
-#define MOTOR_PIN 25
-#define BUZZER_PIN 26
+// #define MOTOR_PIN 25
+// #define BUZZER_PIN 26
 
 //FLAGS
 volatile bool readTempFlag = true; //flag that becomes true in the ISR of the timer interrupt
@@ -63,6 +77,12 @@ const float step = 0.5f;
 const float minimum = 15.0f;
 const float maximum = 35.0f;
 const float margin = 0.5f;
+
+//characters to send
+const char CMD_FAN_START = 'F';
+const char CMD_FAN_STOP = 'S';
+const char CMD_ALARM_START = 'A';
+const char CMD_ALARM_STOP = 'Q';
 
 //timer ISR function
 void IRAM_ATTR readTempISR(){
@@ -110,6 +130,19 @@ void setup() {
   }
 #endif
 
+  //setup WiFi connection
+  if(!WiFi.softAP(SSID, PASS)){
+    Serial.println("ERROR SETUP: Unable to start SoftAP mode");
+  }
+
+  //get AP's IP address for info message
+  const IPAddress accessPointIP = WiFi.softAPIP();
+  const String serverInfoMessage = "Server started " + accessPointIP.toString() + " on port " + port;
+
+  //start the server
+  server.begin();
+  Serial.println(serverInfoMessage);
+
   //setup the led pins
   pinMode(LED_PIN1, OUTPUT);
   pinMode(LED_PIN2, OUTPUT);
@@ -127,12 +160,12 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(UP_BUTTON), targetUpISR ,FALLING);
   attachInterrupt(digitalPinToInterrupt(DOWN_BUTTON), targetDownISR ,FALLING);
 
-  //setup the motor
-  pinMode(MOTOR_PIN, OUTPUT);
-  digitalWrite(MOTOR_PIN, LOW);
+  // //setup the motor
+  // pinMode(MOTOR_PIN, OUTPUT);
+  // digitalWrite(MOTOR_PIN, LOW);
 
-  //setup the buzzer
-  pinMode(BUZZER_PIN, OUTPUT);
+  // //setup the buzzer
+  // pinMode(BUZZER_PIN, OUTPUT);
 
   //initialize the I2C interface
   Wire.begin();
@@ -177,22 +210,30 @@ void blinkLED(){
 }
 
 void startFan(){
-  digitalWrite(MOTOR_PIN, HIGH);
+  if(client.connected()){
+    client.write(CMD_FAN_START);
+  }
   fanOn = true;
 }
 
 void stopFan(){
-  digitalWrite(MOTOR_PIN, LOW);
+  if(client.connected()){
+    client.write(CMD_FAN_STOP);
+  }
   fanOn = false;
 }
 
 void startAlarm(){
-  tone(BUZZER_PIN, 2000);
+  if(client.connected()){
+    client.write(CMD_ALARM_START);
+  }
   alarmOn = true;
 }
 
 void stopAlarm(){
-  noTone(BUZZER_PIN);
+  if(client.connected()){
+    client.write(CMD_ALARM_STOP);
+  }
   alarmOn = false;
 }
 
@@ -218,6 +259,14 @@ void checkTemp(){
 }
 
 void loop() {
+  if(!client.connected()){
+    client = server.available();
+    if(client.connected()){
+      if (fanOn) client.write(CMD_FAN_START);
+      if (alarmOn) client.write(CMD_ALARM_START);
+    }
+  }
+
   if(updateTargetUp){
     updateTargetUp = false;
     targetTemp += step;
